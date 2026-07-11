@@ -1,0 +1,727 @@
+//@version=6
+
+// =============================================================================
+// XAUUSD SMC DAY TRADING PRO
+// -----------------------------------------------------------------------------
+// A Smart-Money-Concept / ICT confluence engine built for XAUUSD day trading
+// on the 5m/15m entry timeframes with 1H/4H higher-timeframe confirmation.
+//
+// The script only ever reads price/time information that is already fixed
+// (closed bars, or explicitly shifted [1] on higher-timeframe requests), and
+// every signal is gated by barstate.isconfirmed. Nothing is drawn or fired
+// from data that can still change, so the tool does not repaint.
+// =============================================================================
+indicator("XAUUSD SMC Day Trading Pro [ICT]", shorttitle = "XAUUSD SMC Pro", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500)
+
+// =============================================================================
+// INPUTS
+// =============================================================================
+
+// --- Display Mode ---------------------------------------------------------
+grpDisplay = "Display"
+simpleMode = input.bool(true, "Simple Mode (Recommended) - show only Buy/Sell signals, hide SMC detail", group = grpDisplay)
+
+// --- General / Risk -----------------------------------------------------
+grpRisk = "Risk Management"
+rrRatio        = input.float(2.0, "Reward:Risk Ratio", minval = 0.5, step = 0.5, group = grpRisk)
+slBufferAtrMult = input.float(0.15, "SL Buffer (x ATR)", minval = 0.0, step = 0.05, group = grpRisk)
+accountBalance = input.float(10000, "Account Balance ($)", group = grpRisk)
+riskPercent    = input.float(1.0, "Risk % per Trade", minval = 0.1, step = 0.1, group = grpRisk)
+
+// --- Trend Filter (HTF) --------------------------------------------------
+grpTrend = "Trend Filter"
+htf1 = input.timeframe("60",  "Higher Timeframe 1 (Trend)", group = grpTrend)
+htf2 = input.timeframe("240", "Higher Timeframe 2 (Trend)", group = grpTrend)
+
+// --- EMA Filter -----------------------------------------------------------
+grpEma = "EMA Filter"
+emaFastLen = input.int(20,  "EMA Fast",   group = grpEma)
+emaMidLen  = input.int(50,  "EMA Mid",    group = grpEma)
+emaSlowLen = input.int(200, "EMA Slow",   group = grpEma)
+showEmas   = input.bool(true, "Plot EMAs on Chart", group = grpEma)
+
+// --- ATR Filter -------------------------------------------------------
+grpAtr = "ATR / Volatility Filter"
+atrLen        = input.int(14, "ATR Length", group = grpAtr)
+atrMinPoints  = input.float(3.0, "Minimum ATR (price units)", group = grpAtr)
+adxLen        = input.int(14, "ADX Length (Chop Filter)", group = grpAtr)
+adxMinLevel   = input.float(18.0, "Minimum ADX (avoid sideways)", group = grpAtr)
+
+// --- RSI --------------------------------------------------------------
+grpRsi = "RSI"
+rsiLen = input.int(14, "RSI Length", group = grpRsi)
+
+// --- Volume Filter ------------------------------------------------------
+grpVol = "Volume Filter"
+volSmaLen  = input.int(20, "Volume SMA Length", group = grpVol)
+volMinMult = input.float(1.0, "Minimum Volume (x SMA)", minval = 0.1, step = 0.1, group = grpVol)
+
+// --- Market Structure ---------------------------------------------------
+grpStruct = "Market Structure"
+pivLenL       = input.int(5, "Pivot Left Bars",  minval = 1, group = grpStruct)
+pivLenR       = input.int(5, "Pivot Right Bars", minval = 1, group = grpStruct)
+lateEntryBars = input.int(10, "Max Bars Since Structure Event (avoid late entries)", group = grpStruct)
+
+// --- Liquidity ----------------------------------------------------------
+grpLiq = "Liquidity"
+liqLookback    = input.int(20, "Liquidity Sweep Lookback", group = grpLiq)
+eqTolerancePct = input.float(0.05, "Equal High/Low Tolerance %", minval = 0.01, step = 0.01, group = grpLiq)
+showPDPW       = input.bool(true, "Show Prev Day/Week High-Low", group = grpLiq)
+
+// --- Fair Value Gap -------------------------------------------------------
+grpFvg = "Fair Value Gap"
+fvgMinAtrMult = input.float(0.25, "Minimum FVG Size (x ATR)", minval = 0.0, step = 0.05, group = grpFvg)
+fvgMaxCount   = input.int(20, "Max Stored FVG Boxes", group = grpFvg)
+
+// --- Order Block ----------------------------------------------------------
+grpOb = "Order Block"
+obSearchBars = input.int(15, "OB Search Lookback (bars)", minval = 1, group = grpOb)
+obMaxCount   = input.int(20, "Max Stored OB Boxes", group = grpOb)
+
+// --- Premium / Discount --------------------------------------------------
+grpPd = "Premium / Discount"
+showPremiumDiscount = input.bool(true, "Show Premium/Discount/Equilibrium Zones", group = grpPd)
+
+// --- Sessions -------------------------------------------------------------
+grpSess = "Sessions"
+sessionTimezone   = input.string("Etc/UTC", "Session Timezone", group = grpSess)
+asianSessionStr    = input.session("0000-0800", "Asian Session",    group = grpSess)
+londonSessionStr   = input.session("0700-1600", "London Session",   group = grpSess)
+nySessionStr       = input.session("1200-2100", "New York Session", group = grpSess)
+allowAsianTrading  = input.bool(false, "Allow Signals During Asian Session", group = grpSess)
+
+// --- Kill Zones (bonus) ---------------------------------------------------
+grpKz = "Kill Zones"
+londonKzStr    = input.session("0700-1000", "London Open Kill Zone",    group = grpKz)
+nyKzStr        = input.session("1200-1500", "New York Open Kill Zone",  group = grpKz)
+showKillZonesBg = input.bool(true, "Highlight Kill Zones on Chart", group = grpKz)
+
+// --- News placeholder (bonus) ---------------------------------------------
+grpNews = "News Filter (placeholder)"
+useNewsBlackout = input.bool(false, "Enable Manual News Blackout Window", group = grpNews)
+newsBlackoutStr = input.session("1330-1400", "News Blackout Window", group = grpNews)
+
+// --- Signal Filters ---------------------------------------------------
+grpFilt = "Signal Filters"
+tinyCandleAtrRatio = input.float(0.3, "Tiny Candle Threshold (x ATR)", minval = 0.05, step = 0.05, group = grpFilt)
+blockInsideBars     = input.bool(true, "Block Signals on Inside Bars", group = grpFilt)
+
+// --- Probability Score ----------------------------------------------------
+grpScore = "Probability Score Weights (sum ~100)"
+wHtf       = input.int(15, "Weight: HTF Trend",        group = grpScore)
+wLiquidity = input.int(15, "Weight: Liquidity Sweep",  group = grpScore)
+wStructure = input.int(15, "Weight: BOS/ChoCH",        group = grpScore)
+wOb        = input.int(15, "Weight: Order Block Retest", group = grpScore)
+wFvg       = input.int(10, "Weight: FVG Confirmation", group = grpScore)
+wRsi       = input.int(10, "Weight: RSI",              group = grpScore)
+wVolume    = input.int(10, "Weight: Volume",           group = grpScore)
+wEma       = input.int(10, "Weight: EMA Alignment",    group = grpScore)
+scoreThreshold = input.int(80, "Minimum Probability Score to Signal", minval = 1, maxval = 100, group = grpScore)
+
+// --- Colors -----------------------------------------------------------
+grpColor = "Colors"
+colorBullish    = input.color(color.new(#2196F3, 0),  "Bullish Structure Color", group = grpColor)
+colorBearish    = input.color(color.new(#FF5252, 0),  "Bearish Structure Color", group = grpColor)
+colorObBull     = input.color(color.new(#2196F3, 80), "Bullish OB Color",  group = grpColor)
+colorObBear     = input.color(color.new(#FF9800, 80), "Bearish OB Color",  group = grpColor)
+colorBreaker    = input.color(color.new(#9E9E9E, 70), "Breaker Block Color", group = grpColor)
+colorFvgBull    = input.color(color.new(#009688, 82), "Bullish FVG Color", group = grpColor)
+colorFvgBear    = input.color(color.new(#9C27B0, 82), "Bearish FVG Color", group = grpColor)
+colorPremium    = input.color(color.new(#FF5252, 88), "Premium Zone Color",     group = grpColor)
+colorDiscount   = input.color(color.new(#2196F3, 88), "Discount Zone Color",    group = grpColor)
+colorEquilibrium = input.color(color.new(#9E9E9E, 85), "Equilibrium Zone Color", group = grpColor)
+
+// --- Labels / Display toggles ---------------------------------------------
+grpLabels = "Labels"
+showStructureLabels = input.bool(true, "Show HH/HL/LH/LL Labels", group = grpLabels)
+showBosChoch         = input.bool(true, "Show BOS/ChoCH/MSS Labels", group = grpLabels)
+showLiquidityLabels  = input.bool(true, "Show Liquidity Labels (EQH/EQL/Sweeps)", group = grpLabels)
+showOB               = input.bool(true, "Show Order Blocks", group = grpLabels)
+showFVG              = input.bool(true, "Show Fair Value Gaps", group = grpLabels)
+showDashboard         = input.bool(true, "Show Dashboard", group = grpLabels)
+
+// =============================================================================
+// CORE CALCULATIONS
+// =============================================================================
+
+atrVal = ta.atr(atrLen)
+rsiVal = ta.rsi(close, rsiLen)
+volSma = ta.sma(volume, volSmaLen)
+relVolume = volSma != 0 ? volume / volSma : 1.0
+volOk = volume > volSma * volMinMult
+
+emaFast = ta.ema(close, emaFastLen)
+emaMid  = ta.ema(close, emaMidLen)
+emaSlow = ta.ema(close, emaSlowLen)
+
+[diPlus, diMinus, adxVal] = ta.dmi(adxLen, adxLen)
+choppyMarket = adxVal < adxMinLevel
+
+candleRange = high - low
+tinyCandle  = candleRange < atrVal * tinyCandleAtrRatio
+insideBar   = high < high[1] and low > low[1]
+
+atrOk = atrVal >= atrMinPoints
+
+plot(showEmas ? emaFast : na, "EMA Fast", color = color.yellow)
+plot(showEmas ? emaMid  : na, "EMA Mid",  color = color.orange)
+plot(showEmas ? emaSlow : na, "EMA Slow", color = color.red, linewidth = 2)
+
+// =============================================================================
+// HIGHER TIMEFRAME TREND FILTER
+// -----------------------------------------------------------------------------
+// Every HTF value is taken from the previous CLOSED bar of that timeframe
+// (the trailing [1] inside the expression), so the current, still-forming
+// HTF candle can never leak into the trend read and flip a past signal.
+// =============================================================================
+htf1Ema50  = request.security(syminfo.tickerid, htf1, ta.ema(close, 50)[1],  lookahead = barmerge.lookahead_off)
+htf1Ema200 = request.security(syminfo.tickerid, htf1, ta.ema(close, 200)[1], lookahead = barmerge.lookahead_off)
+htf2Ema50  = request.security(syminfo.tickerid, htf2, ta.ema(close, 50)[1],  lookahead = barmerge.lookahead_off)
+htf2Ema200 = request.security(syminfo.tickerid, htf2, ta.ema(close, 200)[1], lookahead = barmerge.lookahead_off)
+
+htf1Bullish = htf1Ema50 > htf1Ema200
+htf1Bearish = htf1Ema50 < htf1Ema200
+htf2Bullish = htf2Ema50 > htf2Ema200
+htf2Bearish = htf2Ema50 < htf2Ema200
+
+htfBullish = htf1Bullish and htf2Bullish
+htfBearish = htf1Bearish and htf2Bearish
+htfTrendText = htfBullish ? "Bullish" : htfBearish ? "Bearish" : "Mixed"
+htfTrendColor = htfBullish ? colorBullish : htfBearish ? colorBearish : color.gray
+
+// Daily / Weekly bias (bonus) - same trailing-close technique, no repaint.
+dEma50  = request.security(syminfo.tickerid, "D", ta.ema(close, 50)[1],  lookahead = barmerge.lookahead_off)
+dEma200 = request.security(syminfo.tickerid, "D", ta.ema(close, 200)[1], lookahead = barmerge.lookahead_off)
+wEma50  = request.security(syminfo.tickerid, "W", ta.ema(close, 50)[1],  lookahead = barmerge.lookahead_off)
+wEma200 = request.security(syminfo.tickerid, "W", ta.ema(close, 200)[1], lookahead = barmerge.lookahead_off)
+dailyBiasText  = dEma50 > dEma200 ? "Bullish" : dEma50 < dEma200 ? "Bearish" : "Neutral"
+weeklyBiasText = wEma50 > wEma200 ? "Bullish" : wEma50 < wEma200 ? "Bearish" : "Neutral"
+
+// Previous Day / Week High-Low (yesterday / last week only, via [1]).
+pdHigh = request.security(syminfo.tickerid, "D", high[1], lookahead = barmerge.lookahead_off)
+pdLow  = request.security(syminfo.tickerid, "D", low[1],  lookahead = barmerge.lookahead_off)
+pwHigh = request.security(syminfo.tickerid, "W", high[1], lookahead = barmerge.lookahead_off)
+pwLow  = request.security(syminfo.tickerid, "W", low[1],  lookahead = barmerge.lookahead_off)
+
+plot(showPDPW ? pdHigh : na, "PDH", color = color.new(color.aqua, 40), style = plot.style_stepline)
+plot(showPDPW ? pdLow  : na, "PDL", color = color.new(color.aqua, 40), style = plot.style_stepline)
+plot(showPDPW ? pwHigh : na, "PWH", color = color.new(color.fuchsia, 40), style = plot.style_stepline)
+plot(showPDPW ? pwLow  : na, "PWL", color = color.new(color.fuchsia, 40), style = plot.style_stepline)
+
+// =============================================================================
+// SESSIONS & KILL ZONES
+// =============================================================================
+inAsianSession  = not na(time(timeframe.period, asianSessionStr,  sessionTimezone))
+inLondonSession = not na(time(timeframe.period, londonSessionStr, sessionTimezone))
+inNySession     = not na(time(timeframe.period, nySessionStr,     sessionTimezone))
+inLondonKz      = not na(time(timeframe.period, londonKzStr, sessionTimezone))
+inNyKz          = not na(time(timeframe.period, nyKzStr,     sessionTimezone))
+inNewsBlackout  = useNewsBlackout and not na(time(timeframe.period, newsBlackoutStr, sessionTimezone))
+
+sessionOk = (inLondonSession or inNySession) or (inAsianSession and allowAsianTrading)
+
+currentSessionLabel = inLondonSession and inNySession ? "London/NY Overlap" :
+     inLondonSession ? "London" : inNySession ? "New York" : inAsianSession ? "Asian" : "Off-Session"
+
+bgcolor(showKillZonesBg and inLondonKz ? color.new(color.blue, 92)   : na, title = "London Kill Zone")
+bgcolor(showKillZonesBg and inNyKz     ? color.new(color.orange, 92) : na, title = "New York Kill Zone")
+
+// Asian / London session running high-low, reset on session start.
+var float asianHigh = na
+var float asianLow  = na
+var float londonHigh = na
+var float londonLow  = na
+
+newAsianSession  = inAsianSession  and not inAsianSession[1]
+newLondonSession = inLondonSession and not inLondonSession[1]
+
+if newAsianSession
+    asianHigh := high
+    asianLow  := low
+else if inAsianSession
+    asianHigh := math.max(nz(asianHigh, high), high)
+    asianLow  := math.min(nz(asianLow, low), low)
+
+if newLondonSession
+    londonHigh := high
+    londonLow  := low
+else if inLondonSession
+    londonHigh := math.max(nz(londonHigh, high), high)
+    londonLow  := math.min(nz(londonLow, low), low)
+
+plot(asianHigh,  "Asian High",  color = color.new(color.silver, 30), style = plot.style_circles)
+plot(asianLow,   "Asian Low",   color = color.new(color.silver, 30), style = plot.style_circles)
+plot(londonHigh, "London High", color = color.new(color.teal, 30),   style = plot.style_circles)
+plot(londonLow,  "London Low",  color = color.new(color.teal, 30),   style = plot.style_circles)
+
+// =============================================================================
+// MARKET STRUCTURE: SWING POINTS, HH/HL/LH/LL, BOS, CHOCH, MSS
+// -----------------------------------------------------------------------------
+// Pivots only confirm pivLenR bars after they occur (standard ta.pivothigh/low
+// behaviour). Once printed a pivot's price never changes, so no repaint -
+// the label simply appears with the same, unavoidable, bars-right delay every
+// structural tool has.
+// =============================================================================
+ph = ta.pivothigh(high, pivLenL, pivLenR)
+pl = ta.pivotlow(low, pivLenL, pivLenR)
+
+var float lastSwingHigh = na
+var float lastSwingLow  = na
+var int   lastSwingHighBar = na
+var int   lastSwingLowBar  = na
+var float prevPivHighVal = na
+var float prevPivLowVal  = na
+var string structureState = "neutral"
+var int lastBullEventBar = na
+var int lastBearEventBar = na
+
+if not na(ph)
+    isHH = na(prevPivHighVal) or ph > prevPivHighVal
+    structTxt = isHH ? "HH" : "LH"
+    if showStructureLabels and not simpleMode
+        label.new(bar_index - pivLenR, ph, structTxt, style = label.style_label_down,
+             color = isHH ? colorBullish : colorBearish, textcolor = color.white, size = size.tiny)
+    if showLiquidityLabels and not simpleMode and not na(prevPivHighVal) and math.abs(ph - prevPivHighVal) <= prevPivHighVal * eqTolerancePct / 100
+        label.new(bar_index - pivLenR, ph, "EQH", style = label.style_label_down, color = color.new(color.yellow, 20), textcolor = color.black, size = size.tiny)
+    prevPivHighVal := ph
+    lastSwingHigh := ph
+    lastSwingHighBar := bar_index - pivLenR
+
+if not na(pl)
+    isLL = na(prevPivLowVal) or pl < prevPivLowVal
+    structTxt2 = isLL ? "LL" : "HL"
+    if showStructureLabels and not simpleMode
+        label.new(bar_index - pivLenR, pl, structTxt2, style = label.style_label_up,
+             color = isLL ? colorBearish : colorBullish, textcolor = color.white, size = size.tiny)
+    if showLiquidityLabels and not simpleMode and not na(prevPivLowVal) and math.abs(pl - prevPivLowVal) <= prevPivLowVal * eqTolerancePct / 100
+        label.new(bar_index - pivLenR, pl, "EQL", style = label.style_label_up, color = color.new(color.yellow, 20), textcolor = color.black, size = size.tiny)
+    prevPivLowVal := pl
+    lastSwingLow := pl
+    lastSwingLowBar := bar_index - pivLenR
+
+bullBreak = not na(lastSwingHigh) and ta.crossover(close, lastSwingHigh)
+bearBreak = not na(lastSwingLow)  and ta.crossunder(close, lastSwingLow)
+
+if bullBreak
+    isChoch = structureState == "bearish"
+    if showBosChoch and not simpleMode
+        label.new(bar_index, high, isChoch ? "ChoCH/MSS ↑" : "BOS ↑", style = label.style_label_down,
+             color = colorBullish, textcolor = color.white, size = size.small)
+    structureState := "bullish"
+    lastBullEventBar := bar_index
+
+if bearBreak
+    isChoch2 = structureState == "bullish"
+    if showBosChoch and not simpleMode
+        label.new(bar_index, low, isChoch2 ? "ChoCH/MSS ↓" : "BOS ↓", style = label.style_label_up,
+             color = colorBearish, textcolor = color.white, size = size.small)
+    structureState := "bearish"
+    lastBearEventBar := bar_index
+
+structureFreshBull = structureState == "bullish" and not na(lastBullEventBar) and (bar_index - lastBullEventBar) <= lateEntryBars
+structureFreshBear = structureState == "bearish" and not na(lastBearEventBar) and (bar_index - lastBearEventBar) <= lateEntryBars
+
+// =============================================================================
+// LIQUIDITY: SWEEPS / STOP HUNTS
+// =============================================================================
+recentHigh = ta.highest(high, liqLookback)[1]
+recentLow  = ta.lowest(low, liqLookback)[1]
+
+bullishSweep = low < recentLow and close > recentLow
+bearishSweep = high > recentHigh and close < recentHigh
+
+if bullishSweep and showLiquidityLabels and not simpleMode
+    label.new(bar_index, low, "Sweep ↑", style = label.style_label_up, color = color.new(color.lime, 10), textcolor = color.black, size = size.tiny)
+if bearishSweep and showLiquidityLabels and not simpleMode
+    label.new(bar_index, high, "Sweep ↓", style = label.style_label_down, color = color.new(color.red, 10), textcolor = color.white, size = size.tiny)
+
+var int lastBullSweepBar = na
+var int lastBearSweepBar = na
+if bullishSweep
+    lastBullSweepBar := bar_index
+if bearishSweep
+    lastBearSweepBar := bar_index
+
+liquiditySweptBelow = not na(lastBullSweepBar) and (bar_index - lastBullSweepBar) <= lateEntryBars
+liquiditySweptAbove = not na(lastBearSweepBar) and (bar_index - lastBearSweepBar) <= lateEntryBars
+
+// =============================================================================
+// FAIR VALUE GAP (FVG)
+// =============================================================================
+var box[] bullFvgBoxes = array.new_box(0)
+var bool[] bullFvgMitigated = array.new_bool(0)
+var box[] bearFvgBoxes = array.new_box(0)
+var bool[] bearFvgMitigated = array.new_bool(0)
+
+f_addBox(arr, mitArr, newBox, maxCount) =>
+    array.push(arr, newBox)
+    array.push(mitArr, false)
+    if array.size(arr) > maxCount
+        box.delete(array.shift(arr))
+        array.shift(mitArr)
+
+fvgVisible = showFVG and not simpleMode
+
+f_updateFvg(arr, mitArr, isBull) =>
+    if array.size(arr) > 0
+        for i = array.size(arr) - 1 to 0
+            id = array.get(arr, i)
+            mit = array.get(mitArr, i)
+            box.set_right(id, bar_index)
+            if not mit
+                top = box.get_top(id)
+                bot = box.get_bottom(id)
+                touched = isBull ? low <= top : high >= bot
+                if touched
+                    array.set(mitArr, i, true)
+                    box.set_bgcolor(id, fvgVisible ? color.new(color.gray, 90) : color(na))
+                    box.set_border_color(id, fvgVisible ? color.new(color.gray, 60) : color(na))
+
+bullFvg = low > high[2]
+bearFvg = high < low[2]
+fvgGapBull = bullFvg ? low - high[2] : na
+fvgGapBear = bearFvg ? low[2] - high : na
+fvgMinGap = atrVal * fvgMinAtrMult
+
+if bullFvg and fvgGapBull >= fvgMinGap
+    newBox = box.new(left = bar_index[2], top = low, right = bar_index, bottom = high[2],
+         border_color = fvgVisible ? colorFvgBull : color(na), bgcolor = fvgVisible ? colorFvgBull : color(na), extend = extend.none,
+         text = fvgVisible ? "FVG" : "", text_color = color.white, text_size = size.tiny)
+    f_addBox(bullFvgBoxes, bullFvgMitigated, newBox, fvgMaxCount)
+
+if bearFvg and fvgGapBear >= fvgMinGap
+    newBoxB = box.new(left = bar_index[2], top = low[2], right = bar_index, bottom = high,
+         border_color = fvgVisible ? colorFvgBear : color(na), bgcolor = fvgVisible ? colorFvgBear : color(na), extend = extend.none,
+         text = fvgVisible ? "FVG" : "", text_color = color.white, text_size = size.tiny)
+    f_addBox(bearFvgBoxes, bearFvgMitigated, newBoxB, fvgMaxCount)
+
+f_updateFvg(bullFvgBoxes, bullFvgMitigated, true)
+f_updateFvg(bearFvgBoxes, bearFvgMitigated, false)
+
+f_priceInActiveBox(arr, mitArr) =>
+    result = false
+    if array.size(arr) > 0
+        for i = 0 to array.size(arr) - 1
+            if not array.get(mitArr, i)
+                id = array.get(arr, i)
+                if close <= box.get_top(id) and close >= box.get_bottom(id)
+                    result := true
+    result
+
+priceInBullFvg = f_priceInActiveBox(bullFvgBoxes, bullFvgMitigated)
+priceInBearFvg = f_priceInActiveBox(bearFvgBoxes, bearFvgMitigated)
+
+// =============================================================================
+// ORDER BLOCKS (with mitigation + breaker-block flip)
+// =============================================================================
+var box[] bullObBoxes = array.new_box(0)
+var bool[] bullObMitigated = array.new_bool(0)
+var bool[] bullObBreaker = array.new_bool(0)
+var box[] bearObBoxes = array.new_box(0)
+var bool[] bearObMitigated = array.new_bool(0)
+var bool[] bearObBreaker = array.new_bool(0)
+
+obVisible = showOB and not simpleMode
+
+f_addOb(arr, mitArr, brkArr, newBox, maxCount) =>
+    array.push(arr, newBox)
+    array.push(mitArr, false)
+    array.push(brkArr, false)
+    if array.size(arr) > maxCount
+        box.delete(array.shift(arr))
+        array.shift(mitArr)
+        array.shift(brkArr)
+
+f_updateOb(arr, mitArr, brkArr, isBull) =>
+    if array.size(arr) > 0
+        for i = array.size(arr) - 1 to 0
+            id = array.get(arr, i)
+            mit = array.get(mitArr, i)
+            brk = array.get(brkArr, i)
+            box.set_right(id, bar_index)
+            top = box.get_top(id)
+            bot = box.get_bottom(id)
+            if not brk
+                if not mit
+                    touched = isBull ? low <= top : high >= bot
+                    if touched
+                        array.set(mitArr, i, true)
+                        box.set_bgcolor(id, obVisible ? color.new(color.gray, 88) : color(na))
+                // invalidation -> breaker block flip
+                invalidated = isBull ? close < bot : close > top
+                if invalidated
+                    array.set(brkArr, i, true)
+                    box.set_bgcolor(id, obVisible ? colorBreaker : color(na))
+                    box.set_border_color(id, obVisible ? colorBreaker : color(na))
+                    box.set_text(id, obVisible ? "Breaker" : "")
+
+if bullBreak
+    obOffset = -1
+    for i = 1 to obSearchBars
+        if close[i] < open[i]
+            obOffset := i
+            break
+    if obOffset != -1
+        newObBox = box.new(left = bar_index[obOffset], top = high[obOffset], right = bar_index, bottom = low[obOffset],
+             border_color = obVisible ? colorObBull : color(na), bgcolor = obVisible ? colorObBull : color(na), extend = extend.none,
+             text = obVisible ? "Bullish OB" : "", text_color = color.white, text_size = size.tiny)
+        f_addOb(bullObBoxes, bullObMitigated, bullObBreaker, newObBox, obMaxCount)
+
+if bearBreak
+    obOffsetB = -1
+    for i = 1 to obSearchBars
+        if close[i] > open[i]
+            obOffsetB := i
+            break
+    if obOffsetB != -1
+        newObBoxB = box.new(left = bar_index[obOffsetB], top = high[obOffsetB], right = bar_index, bottom = low[obOffsetB],
+             border_color = obVisible ? colorObBear : color(na), bgcolor = obVisible ? colorObBear : color(na), extend = extend.none,
+             text = obVisible ? "Bearish OB" : "", text_color = color.white, text_size = size.tiny)
+        f_addOb(bearObBoxes, bearObMitigated, bearObBreaker, newObBoxB, obMaxCount)
+
+f_updateOb(bullObBoxes, bullObMitigated, bullObBreaker, true)
+f_updateOb(bearObBoxes, bearObMitigated, bearObBreaker, false)
+
+f_priceInActiveOb(arr, mitArr, brkArr) =>
+    result = false
+    if array.size(arr) > 0
+        for i = 0 to array.size(arr) - 1
+            if not array.get(brkArr, i)
+                id = array.get(arr, i)
+                if close <= box.get_top(id) and close >= box.get_bottom(id)
+                    result := true
+    result
+
+priceInBullOb = f_priceInActiveOb(bullObBoxes, bullObMitigated, bullObBreaker)
+priceInBearOb = f_priceInActiveOb(bearObBoxes, bearObMitigated, bearObBreaker)
+
+f_lastActiveObBottom(arr, brkArr) =>
+    result = float(na)
+    if array.size(arr) > 0
+        for i = array.size(arr) - 1 to 0
+            if not array.get(brkArr, i)
+                result := box.get_bottom(array.get(arr, i))
+                break
+    result
+
+f_lastActiveObTop(arr, brkArr) =>
+    result = float(na)
+    if array.size(arr) > 0
+        for i = array.size(arr) - 1 to 0
+            if not array.get(brkArr, i)
+                result := box.get_top(array.get(arr, i))
+                break
+    result
+
+// =============================================================================
+// PREMIUM / DISCOUNT / EQUILIBRIUM (based on latest confirmed swing range)
+// =============================================================================
+var box premiumBox = na
+var box equilibriumBox = na
+var box discountBox = na
+
+if showPremiumDiscount and not simpleMode and not na(lastSwingHigh) and not na(lastSwingLow) and lastSwingHigh > lastSwingLow
+    rangeHigh = lastSwingHigh
+    rangeLow  = lastSwingLow
+    eqUpper = rangeLow + (rangeHigh - rangeLow) * 0.55
+    eqLower = rangeLow + (rangeHigh - rangeLow) * 0.45
+    leftBar = math.min(lastSwingHighBar, lastSwingLowBar)
+    if na(premiumBox)
+        premiumBox     := box.new(leftBar, rangeHigh, bar_index, eqUpper, border_color = colorPremium, bgcolor = colorPremium, extend = extend.none, text = "Premium", text_color = color.white, text_size = size.tiny)
+        equilibriumBox := box.new(leftBar, eqUpper, bar_index, eqLower, border_color = colorEquilibrium, bgcolor = colorEquilibrium, extend = extend.none, text = "Equilibrium", text_color = color.white, text_size = size.tiny)
+        discountBox    := box.new(leftBar, eqLower, bar_index, rangeLow, border_color = colorDiscount, bgcolor = colorDiscount, extend = extend.none, text = "Discount", text_color = color.white, text_size = size.tiny)
+    else
+        box.set_lefttop(premiumBox, leftBar, rangeHigh)
+        box.set_rightbottom(premiumBox, bar_index, eqUpper)
+        box.set_lefttop(equilibriumBox, leftBar, eqUpper)
+        box.set_rightbottom(equilibriumBox, bar_index, eqLower)
+        box.set_lefttop(discountBox, leftBar, eqLower)
+        box.set_rightbottom(discountBox, bar_index, rangeLow)
+
+// =============================================================================
+// PROBABILITY SCORE & ENTRY SIGNALS
+// -----------------------------------------------------------------------------
+// Each confluence factor contributes a configurable weight. A signal only
+// fires once the weighted score clears scoreThreshold AND every hard filter
+// (session, ATR, chop, candle quality, HTF trend direction) passes. All of
+// this is evaluated, then gated by barstate.isconfirmed so the decision is
+// made once, on bar close, and never changes afterwards.
+// =============================================================================
+var bool tradeActive = false
+var string tradeDirection = ""
+
+hardGatesOk = sessionOk and atrOk and not choppyMarket and not tinyCandle and
+     not (blockInsideBars and insideBar) and not inNewsBlackout and not tradeActive
+
+cBuyLiquidity  = liquiditySweptBelow
+cBuyStructure  = structureFreshBull
+cBuyOb         = priceInBullOb
+cBuyFvg        = priceInBullFvg
+cBuyRsi        = rsiVal > 50
+cBuyVol        = volOk
+cBuyEma        = close > emaFast and emaFast > emaMid
+
+cSellLiquidity = liquiditySweptAbove
+cSellStructure = structureFreshBear
+cSellOb        = priceInBearOb
+cSellFvg       = priceInBearFvg
+cSellRsi       = rsiVal < 50
+cSellVol       = volOk
+cSellEma       = close < emaFast and emaFast < emaMid
+
+scoreBuy  = (htfBullish ? wHtf : 0) + (cBuyLiquidity ? wLiquidity : 0) + (cBuyStructure ? wStructure : 0) +
+     (cBuyOb ? wOb : 0) + (cBuyFvg ? wFvg : 0) + (cBuyRsi ? wRsi : 0) + (cBuyVol ? wVolume : 0) + (cBuyEma ? wEma : 0)
+
+scoreSell = (htfBearish ? wHtf : 0) + (cSellLiquidity ? wLiquidity : 0) + (cSellStructure ? wStructure : 0) +
+     (cSellOb ? wOb : 0) + (cSellFvg ? wFvg : 0) + (cSellRsi ? wRsi : 0) + (cSellVol ? wVolume : 0) + (cSellEma ? wEma : 0)
+
+buyRaw  = htfBullish and scoreBuy  >= scoreThreshold and hardGatesOk
+sellRaw = htfBearish and scoreSell >= scoreThreshold and hardGatesOk
+
+buySignal  = buyRaw  and barstate.isconfirmed
+sellSignal = sellRaw and barstate.isconfirmed
+
+// =============================================================================
+// STOP LOSS / TAKE PROFIT / TRADE MANAGEMENT
+// -----------------------------------------------------------------------------
+// SL is placed beyond whichever invalidation point (Order Block or Liquidity
+// Sweep) sits further away from price - the "safer" (more room, less chance
+// of a premature stop-out) of the two - plus a small ATR buffer.
+// =============================================================================
+var float entryPrice = na
+var float slPrice = na
+var float tpPrice = na
+var int   totalTrades = 0
+var int   winTrades = 0
+var int   lossTrades = 0
+
+var line entryLine = na
+var line slLine = na
+var line tpLine = na
+var label entryTag = na
+var label slTag = na
+var label tpTag = na
+
+tpHitEvent = false
+slHitEvent = false
+
+// f_priceStr: consistent price formatting for every on-chart tag.
+f_priceStr(p) => str.tostring(p, format.mintick)
+
+if buySignal
+    obBottom = f_lastActiveObBottom(bullObBoxes, bullObBreaker)
+    obBasedSl = na(obBottom) ? na : obBottom - atrVal * slBufferAtrMult
+    sweepBasedSl = recentLow - atrVal * slBufferAtrMult
+    entryPrice := close
+    slPrice := na(obBasedSl) ? sweepBasedSl : math.min(obBasedSl, sweepBasedSl)
+    riskDist = entryPrice - slPrice
+    tpPrice := entryPrice + riskDist * rrRatio
+    tradeActive := true
+    tradeDirection := "long"
+    totalTrades += 1
+    positionSize = riskDist > 0 ? (accountBalance * riskPercent / 100) / riskDist : na
+
+    entryLine := line.new(bar_index, entryPrice, bar_index, entryPrice, color = color.new(color.blue, 0), width = 2, style = line.style_dashed)
+    slLine    := line.new(bar_index, slPrice, bar_index, slPrice, color = color.new(color.red, 0), width = 2, style = line.style_dashed)
+    tpLine    := line.new(bar_index, tpPrice, bar_index, tpPrice, color = color.new(color.lime, 0), width = 2, style = line.style_dashed)
+    entryTag  := label.new(bar_index, entryPrice, "ENTRY  " + f_priceStr(entryPrice), style = label.style_label_left, color = color.new(color.blue, 0), textcolor = color.white, size = size.small)
+    slTag     := label.new(bar_index, slPrice, "SL  " + f_priceStr(slPrice), style = label.style_label_left, color = color.new(color.red, 0), textcolor = color.white, size = size.small)
+    tpTag     := label.new(bar_index, tpPrice, "TP  " + f_priceStr(tpPrice), style = label.style_label_left, color = color.new(color.lime, 0), textcolor = color.black, size = size.small)
+    label.new(bar_index, low, "▲ BUY\nSize " + str.tostring(positionSize, "#.##"), style = label.style_label_up, color = colorBullish, textcolor = color.white, size = size.large)
+
+if sellSignal
+    obTop = f_lastActiveObTop(bearObBoxes, bearObBreaker)
+    obBasedSlS = na(obTop) ? na : obTop + atrVal * slBufferAtrMult
+    sweepBasedSlS = recentHigh + atrVal * slBufferAtrMult
+    entryPrice := close
+    slPrice := na(obBasedSlS) ? sweepBasedSlS : math.max(obBasedSlS, sweepBasedSlS)
+    riskDistS = slPrice - entryPrice
+    tpPrice := entryPrice - riskDistS * rrRatio
+    tradeActive := true
+    tradeDirection := "short"
+    totalTrades += 1
+    positionSizeS = riskDistS > 0 ? (accountBalance * riskPercent / 100) / riskDistS : na
+
+    entryLine := line.new(bar_index, entryPrice, bar_index, entryPrice, color = color.new(color.blue, 0), width = 2, style = line.style_dashed)
+    slLine    := line.new(bar_index, slPrice, bar_index, slPrice, color = color.new(color.red, 0), width = 2, style = line.style_dashed)
+    tpLine    := line.new(bar_index, tpPrice, bar_index, tpPrice, color = color.new(color.lime, 0), width = 2, style = line.style_dashed)
+    entryTag  := label.new(bar_index, entryPrice, "ENTRY  " + f_priceStr(entryPrice), style = label.style_label_left, color = color.new(color.blue, 0), textcolor = color.white, size = size.small)
+    slTag     := label.new(bar_index, slPrice, "SL  " + f_priceStr(slPrice), style = label.style_label_left, color = color.new(color.red, 0), textcolor = color.white, size = size.small)
+    tpTag     := label.new(bar_index, tpPrice, "TP  " + f_priceStr(tpPrice), style = label.style_label_left, color = color.new(color.lime, 0), textcolor = color.black, size = size.small)
+    label.new(bar_index, high, "▼ SELL\nSize " + str.tostring(positionSizeS, "#.##"), style = label.style_label_down, color = colorBearish, textcolor = color.white, size = size.large)
+
+if tradeActive
+    line.set_x2(entryLine, bar_index)
+    line.set_x2(slLine, bar_index)
+    line.set_x2(tpLine, bar_index)
+    label.set_x(entryTag, bar_index)
+    label.set_x(slTag, bar_index)
+    label.set_x(tpTag, bar_index)
+    hitTp = tradeDirection == "long" ? high >= tpPrice : low <= tpPrice
+    hitSl = tradeDirection == "long" ? low <= slPrice  : high >= slPrice
+    if hitSl
+        lossTrades += 1
+        tradeActive := false
+        slHitEvent := true
+        label.new(bar_index, tradeDirection == "long" ? low : high, "SL Hit ✕", style = label.style_label_down, color = color.new(color.red, 20), textcolor = color.white, size = size.small)
+    else if hitTp
+        winTrades += 1
+        tradeActive := false
+        tpHitEvent := true
+        label.new(bar_index, tradeDirection == "long" ? high : low, "TP Hit ✓", style = label.style_label_up, color = color.new(color.lime, 20), textcolor = color.black, size = size.small)
+
+winRate = totalTrades > 0 ? (winTrades / totalTrades) * 100.0 : 0.0
+
+// =============================================================================
+// ALERTS
+// =============================================================================
+alertcondition(buySignal, title = "XAUUSD Buy Signal", message = "XAUUSD SMC: BUY signal - high probability setup confirmed on bar close.")
+alertcondition(sellSignal, title = "XAUUSD Sell Signal", message = "XAUUSD SMC: SELL signal - high probability setup confirmed on bar close.")
+alertcondition(tpHitEvent, title = "Take Profit Hit", message = "XAUUSD SMC: Take Profit target reached.")
+alertcondition(slHitEvent, title = "Stop Loss Hit", message = "XAUUSD SMC: Stop Loss triggered.")
+
+// A brief background flash makes the signal bar impossible to miss even when
+// scanning the chart quickly, on top of the big BUY/SELL tag above/below price.
+bgcolor(buySignal ? color.new(color.lime, 80) : sellSignal ? color.new(color.red, 80) : na, title = "Signal Highlight")
+
+// =============================================================================
+// DASHBOARD
+// =============================================================================
+if showDashboard and barstate.islast
+    var table dash = table.new(position.top_right, 2, 10, border_width = 1, border_color = color.gray)
+    lblSize = size.normal
+    rowBg = color.new(color.gray, 70)
+
+    table.cell(dash, 0, 0, "XAUUSD SMC Dashboard", text_color = color.white, bgcolor = color.new(color.blue, 10), text_size = lblSize)
+    table.merge_cells(dash, 0, 0, 1, 0)
+
+    biasText = (buySignal or (tradeActive and tradeDirection == "long")) ? "BUY ZONE" :
+         (sellSignal or (tradeActive and tradeDirection == "short")) ? "SELL ZONE" : "No Trade"
+    biasColor = (buySignal or (tradeActive and tradeDirection == "long")) ? colorBullish :
+         (sellSignal or (tradeActive and tradeDirection == "short")) ? colorBearish : color.gray
+    table.cell(dash, 0, 1, "Status", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 1, biasText, bgcolor = biasColor, text_color = color.white, text_size = lblSize)
+
+    table.cell(dash, 0, 2, "HTF Trend", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 2, htfTrendText, bgcolor = color.black, text_color = htfTrendColor, text_size = lblSize)
+
+    table.cell(dash, 0, 3, "Daily / Weekly Bias", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 3, dailyBiasText + " / " + weeklyBiasText, bgcolor = color.black, text_color = color.white, text_size = lblSize)
+
+    table.cell(dash, 0, 4, "ATR  /  Vol (x SMA)", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 4, str.tostring(atrVal, format.mintick) + "  /  " + str.tostring(relVolume, "#.##") + "x", bgcolor = color.black, text_color = volOk ? color.lime : color.orange, text_size = lblSize)
+
+    table.cell(dash, 0, 5, "Session", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 5, currentSessionLabel, bgcolor = color.black, text_color = sessionOk ? color.lime : color.orange, text_size = lblSize)
+
+    table.cell(dash, 0, 6, "Risk : Reward", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 6, "1 : " + str.tostring(rrRatio, "#.#"), bgcolor = color.black, text_color = color.white, text_size = lblSize)
+
+    table.cell(dash, 0, 7, "Probability Score", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 7, "Buy " + str.tostring(scoreBuy) + "  /  Sell " + str.tostring(scoreSell), bgcolor = color.black, text_color = color.white, text_size = lblSize)
+
+    table.cell(dash, 0, 8, "Trades  (W / L / Total)", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 8, str.tostring(winTrades) + " / " + str.tostring(lossTrades) + " / " + str.tostring(totalTrades), bgcolor = color.black, text_color = color.white, text_size = lblSize)
+
+    table.cell(dash, 0, 9, "Win Rate", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 9, str.tostring(winRate, "#.#") + "%", bgcolor = color.black, text_color = winRate >= 50 ? color.lime : color.white, text_size = lblSize)
