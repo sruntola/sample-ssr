@@ -17,6 +17,10 @@ indicator("XAUUSD SMC Day Trading Pro [ICT]", shorttitle = "XAUUSD SMC Pro", ove
 // INPUTS
 // =============================================================================
 
+// --- Display Mode ---------------------------------------------------------
+grpDisplay = "Display"
+simpleMode = input.bool(true, "Simple Mode (Recommended) - show only Buy/Sell signals, hide SMC detail", group = grpDisplay)
+
 // --- General / Risk -----------------------------------------------------
 grpRisk = "Risk Management"
 rrRatio        = input.float(2.0, "Reward:Risk Ratio", minval = 0.5, step = 0.5, group = grpRisk)
@@ -274,10 +278,10 @@ var int lastBearEventBar = na
 if not na(ph)
     isHH = na(prevPivHighVal) or ph > prevPivHighVal
     structTxt = isHH ? "HH" : "LH"
-    if showStructureLabels
+    if showStructureLabels and not simpleMode
         label.new(bar_index - pivLenR, ph, structTxt, style = label.style_label_down,
              color = isHH ? colorBullish : colorBearish, textcolor = color.white, size = size.tiny)
-    if showLiquidityLabels and not na(prevPivHighVal) and math.abs(ph - prevPivHighVal) <= prevPivHighVal * eqTolerancePct / 100
+    if showLiquidityLabels and not simpleMode and not na(prevPivHighVal) and math.abs(ph - prevPivHighVal) <= prevPivHighVal * eqTolerancePct / 100
         label.new(bar_index - pivLenR, ph, "EQH", style = label.style_label_down, color = color.new(color.yellow, 20), textcolor = color.black, size = size.tiny)
     prevPivHighVal := ph
     lastSwingHigh := ph
@@ -286,10 +290,10 @@ if not na(ph)
 if not na(pl)
     isLL = na(prevPivLowVal) or pl < prevPivLowVal
     structTxt2 = isLL ? "LL" : "HL"
-    if showStructureLabels
+    if showStructureLabels and not simpleMode
         label.new(bar_index - pivLenR, pl, structTxt2, style = label.style_label_up,
              color = isLL ? colorBearish : colorBullish, textcolor = color.white, size = size.tiny)
-    if showLiquidityLabels and not na(prevPivLowVal) and math.abs(pl - prevPivLowVal) <= prevPivLowVal * eqTolerancePct / 100
+    if showLiquidityLabels and not simpleMode and not na(prevPivLowVal) and math.abs(pl - prevPivLowVal) <= prevPivLowVal * eqTolerancePct / 100
         label.new(bar_index - pivLenR, pl, "EQL", style = label.style_label_up, color = color.new(color.yellow, 20), textcolor = color.black, size = size.tiny)
     prevPivLowVal := pl
     lastSwingLow := pl
@@ -300,7 +304,7 @@ bearBreak = not na(lastSwingLow)  and ta.crossunder(close, lastSwingLow)
 
 if bullBreak
     isChoch = structureState == "bearish"
-    if showBosChoch
+    if showBosChoch and not simpleMode
         label.new(bar_index, high, isChoch ? "ChoCH/MSS ↑" : "BOS ↑", style = label.style_label_down,
              color = colorBullish, textcolor = color.white, size = size.small)
     structureState := "bullish"
@@ -308,7 +312,7 @@ if bullBreak
 
 if bearBreak
     isChoch2 = structureState == "bullish"
-    if showBosChoch
+    if showBosChoch and not simpleMode
         label.new(bar_index, low, isChoch2 ? "ChoCH/MSS ↓" : "BOS ↓", style = label.style_label_up,
              color = colorBearish, textcolor = color.white, size = size.small)
     structureState := "bearish"
@@ -326,9 +330,9 @@ recentLow  = ta.lowest(low, liqLookback)[1]
 bullishSweep = low < recentLow and close > recentLow
 bearishSweep = high > recentHigh and close < recentHigh
 
-if bullishSweep and showLiquidityLabels
+if bullishSweep and showLiquidityLabels and not simpleMode
     label.new(bar_index, low, "Sweep ↑", style = label.style_label_up, color = color.new(color.lime, 10), textcolor = color.black, size = size.tiny)
-if bearishSweep and showLiquidityLabels
+if bearishSweep and showLiquidityLabels and not simpleMode
     label.new(bar_index, high, "Sweep ↓", style = label.style_label_down, color = color.new(color.red, 10), textcolor = color.white, size = size.tiny)
 
 var int lastBullSweepBar = na
@@ -356,6 +360,8 @@ f_addBox(arr, mitArr, newBox, maxCount) =>
         box.delete(array.shift(arr))
         array.shift(mitArr)
 
+fvgVisible = showFVG and not simpleMode
+
 f_updateFvg(arr, mitArr, isBull) =>
     if array.size(arr) > 0
         for i = array.size(arr) - 1 to 0
@@ -368,8 +374,8 @@ f_updateFvg(arr, mitArr, isBull) =>
                 touched = isBull ? low <= top : high >= bot
                 if touched
                     array.set(mitArr, i, true)
-                    box.set_bgcolor(id, color.new(color.gray, 90))
-                    box.set_border_color(id, color.new(color.gray, 60))
+                    box.set_bgcolor(id, fvgVisible ? color.new(color.gray, 90) : color(na))
+                    box.set_border_color(id, fvgVisible ? color.new(color.gray, 60) : color(na))
 
 bullFvg = low > high[2]
 bearFvg = high < low[2]
@@ -379,14 +385,14 @@ fvgMinGap = atrVal * fvgMinAtrMult
 
 if bullFvg and fvgGapBull >= fvgMinGap
     newBox = box.new(left = bar_index[2], top = low, right = bar_index, bottom = high[2],
-         border_color = colorFvgBull, bgcolor = colorFvgBull, extend = extend.none,
-         text = showFVG ? "FVG" : "", text_color = color.white, text_size = size.tiny)
+         border_color = fvgVisible ? colorFvgBull : color(na), bgcolor = fvgVisible ? colorFvgBull : color(na), extend = extend.none,
+         text = fvgVisible ? "FVG" : "", text_color = color.white, text_size = size.tiny)
     f_addBox(bullFvgBoxes, bullFvgMitigated, newBox, fvgMaxCount)
 
 if bearFvg and fvgGapBear >= fvgMinGap
     newBoxB = box.new(left = bar_index[2], top = low[2], right = bar_index, bottom = high,
-         border_color = colorFvgBear, bgcolor = colorFvgBear, extend = extend.none,
-         text = showFVG ? "FVG" : "", text_color = color.white, text_size = size.tiny)
+         border_color = fvgVisible ? colorFvgBear : color(na), bgcolor = fvgVisible ? colorFvgBear : color(na), extend = extend.none,
+         text = fvgVisible ? "FVG" : "", text_color = color.white, text_size = size.tiny)
     f_addBox(bearFvgBoxes, bearFvgMitigated, newBoxB, fvgMaxCount)
 
 f_updateFvg(bullFvgBoxes, bullFvgMitigated, true)
@@ -415,6 +421,8 @@ var box[] bearObBoxes = array.new_box(0)
 var bool[] bearObMitigated = array.new_bool(0)
 var bool[] bearObBreaker = array.new_bool(0)
 
+obVisible = showOB and not simpleMode
+
 f_addOb(arr, mitArr, brkArr, newBox, maxCount) =>
     array.push(arr, newBox)
     array.push(mitArr, false)
@@ -438,14 +446,14 @@ f_updateOb(arr, mitArr, brkArr, isBull) =>
                     touched = isBull ? low <= top : high >= bot
                     if touched
                         array.set(mitArr, i, true)
-                        box.set_bgcolor(id, color.new(color.gray, 88))
+                        box.set_bgcolor(id, obVisible ? color.new(color.gray, 88) : color(na))
                 // invalidation -> breaker block flip
                 invalidated = isBull ? close < bot : close > top
                 if invalidated
                     array.set(brkArr, i, true)
-                    box.set_bgcolor(id, colorBreaker)
-                    box.set_border_color(id, colorBreaker)
-                    box.set_text(id, "Breaker")
+                    box.set_bgcolor(id, obVisible ? colorBreaker : color(na))
+                    box.set_border_color(id, obVisible ? colorBreaker : color(na))
+                    box.set_text(id, obVisible ? "Breaker" : "")
 
 if bullBreak
     obOffset = -1
@@ -455,8 +463,8 @@ if bullBreak
             break
     if obOffset != -1
         newObBox = box.new(left = bar_index[obOffset], top = high[obOffset], right = bar_index, bottom = low[obOffset],
-             border_color = colorObBull, bgcolor = colorObBull, extend = extend.none,
-             text = showOB ? "Bullish OB" : "", text_color = color.white, text_size = size.tiny)
+             border_color = obVisible ? colorObBull : color(na), bgcolor = obVisible ? colorObBull : color(na), extend = extend.none,
+             text = obVisible ? "Bullish OB" : "", text_color = color.white, text_size = size.tiny)
         f_addOb(bullObBoxes, bullObMitigated, bullObBreaker, newObBox, obMaxCount)
 
 if bearBreak
@@ -467,8 +475,8 @@ if bearBreak
             break
     if obOffsetB != -1
         newObBoxB = box.new(left = bar_index[obOffsetB], top = high[obOffsetB], right = bar_index, bottom = low[obOffsetB],
-             border_color = colorObBear, bgcolor = colorObBear, extend = extend.none,
-             text = showOB ? "Bearish OB" : "", text_color = color.white, text_size = size.tiny)
+             border_color = obVisible ? colorObBear : color(na), bgcolor = obVisible ? colorObBear : color(na), extend = extend.none,
+             text = obVisible ? "Bearish OB" : "", text_color = color.white, text_size = size.tiny)
         f_addOb(bearObBoxes, bearObMitigated, bearObBreaker, newObBoxB, obMaxCount)
 
 f_updateOb(bullObBoxes, bullObMitigated, bullObBreaker, true)
@@ -512,7 +520,7 @@ var box premiumBox = na
 var box equilibriumBox = na
 var box discountBox = na
 
-if showPremiumDiscount and not na(lastSwingHigh) and not na(lastSwingLow) and lastSwingHigh > lastSwingLow
+if showPremiumDiscount and not simpleMode and not na(lastSwingHigh) and not na(lastSwingLow) and lastSwingHigh > lastSwingLow
     rangeHigh = lastSwingHigh
     rangeLow  = lastSwingLow
     eqUpper = rangeLow + (rangeHigh - rangeLow) * 0.55
@@ -590,9 +598,15 @@ var int   lossTrades = 0
 var line entryLine = na
 var line slLine = na
 var line tpLine = na
+var label entryTag = na
+var label slTag = na
+var label tpTag = na
 
 tpHitEvent = false
 slHitEvent = false
+
+// f_priceStr: consistent price formatting for every on-chart tag.
+f_priceStr(p) => str.tostring(p, format.mintick)
 
 if buySignal
     obBottom = f_lastActiveObBottom(bullObBoxes, bullObBreaker)
@@ -606,13 +620,14 @@ if buySignal
     tradeDirection := "long"
     totalTrades += 1
     positionSize = riskDist > 0 ? (accountBalance * riskPercent / 100) / riskDist : na
-    entryLine := line.new(bar_index, entryPrice, bar_index, entryPrice, color = color.blue, width = 2, style = line.style_dashed)
-    slLine    := line.new(bar_index, slPrice, bar_index, slPrice, color = color.red, width = 2, style = line.style_dashed)
-    tpLine    := line.new(bar_index, tpPrice, bar_index, tpPrice, color = color.lime, width = 2, style = line.style_dashed)
-    label.new(bar_index, low - atrVal, "BUY\nEntry: " + str.tostring(entryPrice, format.mintick) +
-         "\nSL: " + str.tostring(slPrice, format.mintick) + "\nTP: " + str.tostring(tpPrice, format.mintick) +
-         "\nSize: " + str.tostring(positionSize, "#.##"),
-         style = label.style_label_up, color = colorBullish, textcolor = color.white, size = size.small)
+
+    entryLine := line.new(bar_index, entryPrice, bar_index, entryPrice, color = color.new(color.blue, 0), width = 2, style = line.style_dashed)
+    slLine    := line.new(bar_index, slPrice, bar_index, slPrice, color = color.new(color.red, 0), width = 2, style = line.style_dashed)
+    tpLine    := line.new(bar_index, tpPrice, bar_index, tpPrice, color = color.new(color.lime, 0), width = 2, style = line.style_dashed)
+    entryTag  := label.new(bar_index, entryPrice, "ENTRY  " + f_priceStr(entryPrice), style = label.style_label_left, color = color.new(color.blue, 0), textcolor = color.white, size = size.small)
+    slTag     := label.new(bar_index, slPrice, "SL  " + f_priceStr(slPrice), style = label.style_label_left, color = color.new(color.red, 0), textcolor = color.white, size = size.small)
+    tpTag     := label.new(bar_index, tpPrice, "TP  " + f_priceStr(tpPrice), style = label.style_label_left, color = color.new(color.lime, 0), textcolor = color.black, size = size.small)
+    label.new(bar_index, low, "▲ BUY\nSize " + str.tostring(positionSize, "#.##"), style = label.style_label_up, color = colorBullish, textcolor = color.white, size = size.large)
 
 if sellSignal
     obTop = f_lastActiveObTop(bearObBoxes, bearObBreaker)
@@ -626,30 +641,34 @@ if sellSignal
     tradeDirection := "short"
     totalTrades += 1
     positionSizeS = riskDistS > 0 ? (accountBalance * riskPercent / 100) / riskDistS : na
-    entryLine := line.new(bar_index, entryPrice, bar_index, entryPrice, color = color.blue, width = 2, style = line.style_dashed)
-    slLine    := line.new(bar_index, slPrice, bar_index, slPrice, color = color.red, width = 2, style = line.style_dashed)
-    tpLine    := line.new(bar_index, tpPrice, bar_index, tpPrice, color = color.lime, width = 2, style = line.style_dashed)
-    label.new(bar_index, high + atrVal, "SELL\nEntry: " + str.tostring(entryPrice, format.mintick) +
-         "\nSL: " + str.tostring(slPrice, format.mintick) + "\nTP: " + str.tostring(tpPrice, format.mintick) +
-         "\nSize: " + str.tostring(positionSizeS, "#.##"),
-         style = label.style_label_down, color = colorBearish, textcolor = color.white, size = size.small)
+
+    entryLine := line.new(bar_index, entryPrice, bar_index, entryPrice, color = color.new(color.blue, 0), width = 2, style = line.style_dashed)
+    slLine    := line.new(bar_index, slPrice, bar_index, slPrice, color = color.new(color.red, 0), width = 2, style = line.style_dashed)
+    tpLine    := line.new(bar_index, tpPrice, bar_index, tpPrice, color = color.new(color.lime, 0), width = 2, style = line.style_dashed)
+    entryTag  := label.new(bar_index, entryPrice, "ENTRY  " + f_priceStr(entryPrice), style = label.style_label_left, color = color.new(color.blue, 0), textcolor = color.white, size = size.small)
+    slTag     := label.new(bar_index, slPrice, "SL  " + f_priceStr(slPrice), style = label.style_label_left, color = color.new(color.red, 0), textcolor = color.white, size = size.small)
+    tpTag     := label.new(bar_index, tpPrice, "TP  " + f_priceStr(tpPrice), style = label.style_label_left, color = color.new(color.lime, 0), textcolor = color.black, size = size.small)
+    label.new(bar_index, high, "▼ SELL\nSize " + str.tostring(positionSizeS, "#.##"), style = label.style_label_down, color = colorBearish, textcolor = color.white, size = size.large)
 
 if tradeActive
     line.set_x2(entryLine, bar_index)
     line.set_x2(slLine, bar_index)
     line.set_x2(tpLine, bar_index)
+    label.set_x(entryTag, bar_index)
+    label.set_x(slTag, bar_index)
+    label.set_x(tpTag, bar_index)
     hitTp = tradeDirection == "long" ? high >= tpPrice : low <= tpPrice
     hitSl = tradeDirection == "long" ? low <= slPrice  : high >= slPrice
     if hitSl
         lossTrades += 1
         tradeActive := false
         slHitEvent := true
-        label.new(bar_index, tradeDirection == "long" ? low : high, "SL Hit", style = label.style_label_down, color = color.new(color.red, 20), textcolor = color.white, size = size.tiny)
+        label.new(bar_index, tradeDirection == "long" ? low : high, "SL Hit ✕", style = label.style_label_down, color = color.new(color.red, 20), textcolor = color.white, size = size.small)
     else if hitTp
         winTrades += 1
         tradeActive := false
         tpHitEvent := true
-        label.new(bar_index, tradeDirection == "long" ? high : low, "TP Hit", style = label.style_label_up, color = color.new(color.lime, 20), textcolor = color.black, size = size.tiny)
+        label.new(bar_index, tradeDirection == "long" ? high : low, "TP Hit ✓", style = label.style_label_up, color = color.new(color.lime, 20), textcolor = color.black, size = size.small)
 
 winRate = totalTrades > 0 ? (winTrades / totalTrades) * 100.0 : 0.0
 
@@ -661,49 +680,48 @@ alertcondition(sellSignal, title = "XAUUSD Sell Signal", message = "XAUUSD SMC: 
 alertcondition(tpHitEvent, title = "Take Profit Hit", message = "XAUUSD SMC: Take Profit target reached.")
 alertcondition(slHitEvent, title = "Stop Loss Hit", message = "XAUUSD SMC: Stop Loss triggered.")
 
-plotshape(buySignal, title = "Buy Signal", style = shape.triangleup, location = location.belowbar, color = colorBullish, size = size.small)
-plotshape(sellSignal, title = "Sell Signal", style = shape.triangledown, location = location.abovebar, color = colorBearish, size = size.small)
+// A brief background flash makes the signal bar impossible to miss even when
+// scanning the chart quickly, on top of the big BUY/SELL tag above/below price.
+bgcolor(buySignal ? color.new(color.lime, 80) : sellSignal ? color.new(color.red, 80) : na, title = "Signal Highlight")
 
 // =============================================================================
 // DASHBOARD
 // =============================================================================
 if showDashboard and barstate.islast
-    var table dash = table.new(position.top_right, 2, 13, border_width = 1, border_color = color.gray)
-    table.cell(dash, 0, 0, "XAUUSD SMC Dashboard", text_color = color.white, bgcolor = color.new(color.blue, 10), text_size = size.small)
+    var table dash = table.new(position.top_right, 2, 10, border_width = 1, border_color = color.gray)
+    lblSize = size.normal
+    rowBg = color.new(color.gray, 70)
+
+    table.cell(dash, 0, 0, "XAUUSD SMC Dashboard", text_color = color.white, bgcolor = color.new(color.blue, 10), text_size = lblSize)
     table.merge_cells(dash, 0, 0, 1, 0)
 
-    table.cell(dash, 0, 1, "HTF Trend (1H+4H)", bgcolor = color.new(color.gray, 70), text_color = color.white, text_size = size.small)
-    table.cell(dash, 1, 1, htfTrendText, bgcolor = color.black, text_color = htfTrendColor, text_size = size.small)
+    biasText = (buySignal or (tradeActive and tradeDirection == "long")) ? "BUY ZONE" :
+         (sellSignal or (tradeActive and tradeDirection == "short")) ? "SELL ZONE" : "No Trade"
+    biasColor = (buySignal or (tradeActive and tradeDirection == "long")) ? colorBullish :
+         (sellSignal or (tradeActive and tradeDirection == "short")) ? colorBearish : color.gray
+    table.cell(dash, 0, 1, "Status", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 1, biasText, bgcolor = biasColor, text_color = color.white, text_size = lblSize)
 
-    table.cell(dash, 0, 2, "Daily Bias", bgcolor = color.new(color.gray, 70), text_color = color.white, text_size = size.small)
-    table.cell(dash, 1, 2, dailyBiasText, bgcolor = color.black, text_color = color.white, text_size = size.small)
+    table.cell(dash, 0, 2, "HTF Trend", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 2, htfTrendText, bgcolor = color.black, text_color = htfTrendColor, text_size = lblSize)
 
-    table.cell(dash, 0, 3, "Weekly Bias", bgcolor = color.new(color.gray, 70), text_color = color.white, text_size = size.small)
-    table.cell(dash, 1, 3, weeklyBiasText, bgcolor = color.black, text_color = color.white, text_size = size.small)
+    table.cell(dash, 0, 3, "Daily / Weekly Bias", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 3, dailyBiasText + " / " + weeklyBiasText, bgcolor = color.black, text_color = color.white, text_size = lblSize)
 
-    table.cell(dash, 0, 4, "ATR", bgcolor = color.new(color.gray, 70), text_color = color.white, text_size = size.small)
-    table.cell(dash, 1, 4, str.tostring(atrVal, format.mintick), bgcolor = color.black, text_color = color.white, text_size = size.small)
+    table.cell(dash, 0, 4, "ATR  /  Vol (x SMA)", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 4, str.tostring(atrVal, format.mintick) + "  /  " + str.tostring(relVolume, "#.##") + "x", bgcolor = color.black, text_color = volOk ? color.lime : color.orange, text_size = lblSize)
 
-    table.cell(dash, 0, 5, "Volume (x SMA)", bgcolor = color.new(color.gray, 70), text_color = color.white, text_size = size.small)
-    table.cell(dash, 1, 5, str.tostring(relVolume, "#.##") + "x", bgcolor = color.black, text_color = volOk ? color.lime : color.orange, text_size = size.small)
+    table.cell(dash, 0, 5, "Session", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 5, currentSessionLabel, bgcolor = color.black, text_color = sessionOk ? color.lime : color.orange, text_size = lblSize)
 
-    table.cell(dash, 0, 6, "Current Session", bgcolor = color.new(color.gray, 70), text_color = color.white, text_size = size.small)
-    table.cell(dash, 1, 6, currentSessionLabel, bgcolor = color.black, text_color = color.white, text_size = size.small)
+    table.cell(dash, 0, 6, "Risk : Reward", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 6, "1 : " + str.tostring(rrRatio, "#.#"), bgcolor = color.black, text_color = color.white, text_size = lblSize)
 
-    table.cell(dash, 0, 7, "Risk : Reward", bgcolor = color.new(color.gray, 70), text_color = color.white, text_size = size.small)
-    table.cell(dash, 1, 7, "1 : " + str.tostring(rrRatio, "#.#"), bgcolor = color.black, text_color = color.white, text_size = size.small)
+    table.cell(dash, 0, 7, "Probability Score", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 7, "Buy " + str.tostring(scoreBuy) + "  /  Sell " + str.tostring(scoreSell), bgcolor = color.black, text_color = color.white, text_size = lblSize)
 
-    table.cell(dash, 0, 8, "Probability Score", bgcolor = color.new(color.gray, 70), text_color = color.white, text_size = size.small)
-    table.cell(dash, 1, 8, "Buy " + str.tostring(scoreBuy) + " / Sell " + str.tostring(scoreSell), bgcolor = color.black, text_color = color.white, text_size = size.small)
+    table.cell(dash, 0, 8, "Trades  (W / L / Total)", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 8, str.tostring(winTrades) + " / " + str.tostring(lossTrades) + " / " + str.tostring(totalTrades), bgcolor = color.black, text_color = color.white, text_size = lblSize)
 
-    table.cell(dash, 0, 9, "Total Trades", bgcolor = color.new(color.gray, 70), text_color = color.white, text_size = size.small)
-    table.cell(dash, 1, 9, str.tostring(totalTrades), bgcolor = color.black, text_color = color.white, text_size = size.small)
-
-    table.cell(dash, 0, 10, "Winning Trades", bgcolor = color.new(color.gray, 70), text_color = color.white, text_size = size.small)
-    table.cell(dash, 1, 10, str.tostring(winTrades), bgcolor = color.black, text_color = color.lime, text_size = size.small)
-
-    table.cell(dash, 0, 11, "Losing Trades", bgcolor = color.new(color.gray, 70), text_color = color.white, text_size = size.small)
-    table.cell(dash, 1, 11, str.tostring(lossTrades), bgcolor = color.black, text_color = color.red, text_size = size.small)
-
-    table.cell(dash, 0, 12, "Win Rate", bgcolor = color.new(color.gray, 70), text_color = color.white, text_size = size.small)
-    table.cell(dash, 1, 12, str.tostring(winRate, "#.#") + "%", bgcolor = color.black, text_color = color.white, text_size = size.small)
+    table.cell(dash, 0, 9, "Win Rate", bgcolor = rowBg, text_color = color.white, text_size = lblSize)
+    table.cell(dash, 1, 9, str.tostring(winRate, "#.#") + "%", bgcolor = color.black, text_color = winRate >= 50 ? color.lime : color.white, text_size = lblSize)
